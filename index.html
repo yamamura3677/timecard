@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>講師タイムカード</title>
+<style>
+  :root {
+    --bg: #f5f6f8; --card: #ffffff; --ink: #1f2328; --sub: #5d6670; --line: #dfe3e8;
+    --main: #2f6fde; --main-ink: #ffffff; --ok: #1f8a4c; --warn: #b5650d; --warn-bg: #fff4e5; --err: #c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #15181c; --card: #1f2328; --ink: #e9edf1; --sub: #a3acb6; --line: #343a41;
+      --main: #5b8ff0; --main-ink: #0d1117; --ok: #4cc27f; --warn: #f0a54a; --warn-bg: #3a2a14; --err: #ef6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", "Yu Gothic", sans-serif;
+    font-size: 16px; line-height: 1.6; }
+  main { max-width: 480px; margin: 0 auto; padding: 16px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 12px; }
+  .name { font-size: 18px; font-weight: 700; }
+  .meta { color: var(--sub); }
+  .lecture { font-size: 17px; font-weight: 600; margin-top: 4px; }
+  .row { display: flex; justify-content: space-between; padding: 8px 0; border-top: 1px solid var(--line); }
+  .row:first-child { border-top: 0; }
+  .row .v { font-weight: 600; }
+  .v.ok { color: var(--ok); }
+  .v.yet { color: var(--sub); font-weight: 400; }
+  button, .btn { display: block; width: 100%; padding: 18px 14px; min-height: 56px; border-radius: 10px; border: 0; font-size: 18px; font-weight: 700;
+    background: var(--main); color: var(--main-ink); text-align: center; text-decoration: none; margin-top: 10px; cursor: pointer; }
+  button:disabled { opacity: .45; cursor: default; }
+  button.btn { font-family: inherit; }
+  button.sub, .btn.sub { background: transparent; color: var(--main); border: 1.5px solid var(--main); font-size: 16px; }
+  .note { color: var(--sub); font-size: 14px; text-align: center; margin-top: 6px; }
+  .msg { padding: 12px 14px; border-radius: 10px; margin-bottom: 12px; font-weight: 600; background: var(--card); border: 1px solid var(--line); }
+  .msg.err { color: var(--err); }
+  .task { background: var(--warn-bg); border-color: var(--warn); }
+  .task h2 { font-size: 16px; margin: 0 0 4px; color: var(--warn); }
+  .small { font-size: 14px; color: var(--sub); }
+  .center { text-align: center; }
+</style>
+
+</head>
+<body>
+<main id="app"><div class="msg">読み込んでいます…</div></main>
+<script>
+/*
+ * 講師タイムカード — 打刻ページ（公開ページ）
+ * メールのURL：このページ?s=ウェブアプリのID&t=トークン
+ * タイムカード（Apps Script）には、Googleのログイン情報を付けずに問い合わせる（credentials: 'omit'）。
+ * そのため、複数のGoogleアカウントでログインしたスマホでも動く。
+ * このページ自体には、講師の情報は何も入っていない（開いたときにタイムカードから受け取る）。
+ */
+(function () {
+  var q = new URLSearchParams(location.search);
+  var sid = String(q.get('s') || '').replace(/[^A-Za-z0-9_-]/g, '');
+  var token = String(q.get('t') || '').toLowerCase().replace(/[^0-9a-f]/g, '');
+  var demo = q.get('demo') === '1';
+  var API = 'https://script.google.com/macros/s/' + sid + '/exec';
+  var app = document.getElementById('app');
+  var DATA = null, busy = false;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function call(act) {
+    var params = new URLSearchParams(demo ? { demo: '1' } : { t: token });
+    if (act) Object.keys(act).forEach(function (k) { params.set(k, act[k]); });
+    params.set('_', String(Date.now()));
+    return fetch(API + '?' + params.toString(), { credentials: 'omit', cache: 'no-store', redirect: 'follow' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); });
+  }
+
+  function load(act, waitText) {
+    if (busy) return;
+    busy = true;
+    if (DATA) {
+      Array.prototype.forEach.call(app.querySelectorAll('button'), function (b) { b.disabled = true; });
+      app.insertAdjacentHTML('afterbegin', '<div class="msg">' + esc(waitText || '読み込んでいます…') + '</div>');
+    }
+    call(act).then(function (res) {
+      busy = false;
+      DATA = res;
+      render();
+    }).catch(function () {
+      busy = false;
+      app.innerHTML = '<div class="msg err">通信できませんでした。電波のよい場所で、もう一度お試しください。</div>' +
+        '<button class="btn" id="retry">もう一度読み込む</button>';
+      document.getElementById('retry').onclick = function () { DATA = null; load(null); };
+    });
+  }
+
+  function kindLabel(k) {
+    if (!k || k === '通常') return '';
+    if (k === '要選択') return '（理由を選んでください）';
+    return '（' + esc(k) + '）';
+  }
+
+  // ボタン：data-act に問い合わせの内容を持たせる
+  var acts = [];
+  function actBtn(act, label, sub) {
+    acts.push(act);
+    return '<button class="btn' + (sub ? ' sub' : '') + '" data-act="' + (acts.length - 1) + '">' + esc(label) + '</button>';
+  }
+  function offBtn(label, note) {
+    return '<button class="btn" disabled>' + esc(label) + '</button>' + (note ? '<div class="note">' + esc(note) + '</div>' : '');
+  }
+
+  function render() {
+    acts = [];
+    if (!DATA || DATA.error) {
+      app.innerHTML = '<div class="msg err">' + esc((DATA && DATA.error) || 'エラーが発生しました。') + '</div>';
+      return;
+    }
+    var v = DATA.view, h = '';
+    if (DATA.demo) h += '<div class="msg">テスト表示です。ボタンを押しても記録はしません。</div>';
+    if (DATA.message) h += '<div class="msg">' + esc(DATA.message) + '</div>';
+
+    h += '<div class="card"><div class="name">' + esc(v.name) + ' 先生</div>' +
+      '<div class="meta">' + esc(v.date) + '　' + esc(v.room) + '</div>' +
+      '<div class="lecture">' + esc(v.lecture) + '</div>' +
+      '<div class="meta">' + esc(v.time) + '</div></div>';
+
+    if (v.cancelled) { app.innerHTML = h + '<div class="msg">この勤務はキャンセルになっています。</div>'; return; }
+
+    h += '<div class="card">' +
+      '<div class="row"><span>出勤</span><span class="v ' + (v.inTime ? 'ok' : 'yet') + '">' + (v.inTime ? esc(v.inTime) + kindLabel(v.inKind) : 'まだです') + '</span></div>' +
+      '<div class="row"><span>退勤</span><span class="v ' + (v.outTime ? 'ok' : 'yet') + '">' + (v.outTime ? esc(v.outTime) + kindLabel(v.outKind) : 'まだです') + '</span></div>' +
+      '</div>';
+
+    if (v.closed) { app.innerHTML = h + '<div class="msg">受付を終了しました。事務局へご連絡ください。</div>'; return; }
+
+    if (v.inChoice) {
+      h += '<div class="card task"><h2>開始時刻を過ぎて出勤しました</h2><div>どちらですか？</div>' +
+        actBtn(v.inChoice.late, '遅刻した') + actBtn(v.inChoice.forgot, '時間どおりに来たが、押し忘れていた', true) + '</div>';
+    }
+    if (v.outChoice) {
+      h += '<div class="card task"><h2>終了時刻から時間が過ぎています</h2><div>どちらですか？</div>' +
+        actBtn(v.outChoice.over, '残業していた') + actBtn(v.outChoice.forgot, '時間どおりに終えたが、押し忘れていた', true) + '</div>';
+    }
+    if (v.reportUrl) {
+      h += '<div class="card task"><h2>打刻漏れ報告書を提出してください</h2>' +
+        '<div class="small">遅刻・打刻の押し忘れ・打刻できなかったときの報告です。</div>' +
+        '<a class="btn" target="_blank" rel="noopener" href="' + esc(v.reportUrl) + '">打刻漏れ報告書を開く</a></div>';
+    }
+    if (v.overtimeUrl) {
+      h += '<div class="card task"><h2>残業申請を提出してください</h2>' +
+        '<a class="btn" target="_blank" rel="noopener" href="' + esc(v.overtimeUrl) + '">残業申請を開く</a></div>';
+    }
+    if (v.inButton) h += v.inButton.enabled ? actBtn(v.inButton.act, '出勤する') : offBtn('出勤する', v.inButton.note);
+    if (v.outButton) h += v.outButton.enabled ? actBtn(v.outButton.act, '退勤する') : offBtn('退勤する', v.outButton.note);
+    if (v.overtimeLink) {
+      h += '<p class="center small"><a target="_blank" rel="noopener" href="' + esc(v.overtimeLink) + '">残業がある方はこちら（残業申請）</a></p>';
+    }
+    if (v.done && v.done.length) h += '<div class="card small">' + v.done.map(esc).join('<br>') + '</div>';
+    h += '<p class="center small"><a href="#" id="refresh">最新の状態に更新する</a></p>';
+    app.innerHTML = h;
+    var ref = document.getElementById('refresh');
+    if (ref) ref.onclick = function (e) { e.preventDefault(); DATA.message = ''; load(null); };
+  }
+
+  // ボタンを押したとき（二度押しは busy で防ぐ）
+  app.addEventListener('click', function (e) {
+    var b = e.target.closest('button[data-act]');
+    if (!b || busy) return;
+    b.textContent = '記録しています…';
+    load(acts[Number(b.getAttribute('data-act'))], '記録しています…');
+  });
+
+  if (!sid || (!token && !demo)) {
+    app.innerHTML = '<div class="msg err">URLが正しくありません。メールのURLを開き直してください。</div>';
+  } else {
+    load(null);
+  }
+})();
+</script>
+</body>
+</html>
